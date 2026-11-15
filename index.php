@@ -60,11 +60,18 @@ function isHiddenBrand($brand) {
 //   - 2026-10-11: Exuberant, Elegant, Eclipse, Majestic додано.
 //   - 2026-10-12: усі винятки прибрано за проханням Віталика -- весь
 //     BRN знову позначається як "Немає в наявності", без винятків.
-//     Список лишається порожнім нижче (структуру не видаляю, щоб
-//     було легко знову увімкнути потрібну модель/розмір одним рядком).
+//   - 2026-11-06: ці ж 5 моделей знову додано, за конкретними розмірами
+//     від Віталика, разом із терміном відправки 3 дні (див. нижче,
+//     де застосовується $isBrnEnabledException -- там тепер явно
+//     ставиться daysToDispatch = 3, а не звичайне правило за
+//     прапорцем Horoshop).
 // ---------------------------------------------------------------
 $BRN_ENABLED_MODELS = [
-    // порожньо -- жодна модель BRN наразі не позначається доступною
+    'Exuberant' => ['160x200', '180x200', '200x200'],
+    'Elegant'   => ['160x200', '180x200'],
+    'Eclipse'   => ['160x200', '180x200'],
+    'Majestic'  => ['160x200', '180x200'],
+    'King Firm' => ['160x200', '180x200', '200x200'],
 ];
 
 function brnSizeToPattern($size) {
@@ -116,6 +123,75 @@ function isBlockedSku($offer) {
         if (mb_strtoupper(trim($blocked)) === mb_strtoupper($vc)) return true;
     }
     return false;
+}
+
+// ---------------------------------------------------------------
+// "Розмір під замовлення" / "ціна за м2" detector -- extracted into
+// its own function (2026-10-29) so both type=prices (availability)
+// and type=catalog (listing) use exactly the same rule instead of
+// two copies that could drift apart. A product matching this has no
+// fixed size/price, so it can never satisfy Мономаркет's required
+// size characteristics (Розмір матрацу / Спальний розмір / Ширина і
+// Довжина матрацу) -- Мономаркет flagged these as a catalog problem
+// (quality report, 2026-10-29: "Нестандарт, ціна за м2" / "розмір
+// матрацу на замовлення" / etc.), so type=catalog now excludes them
+// entirely rather than listing them with characteristics that can
+// never be filled in.
+// ---------------------------------------------------------------
+function isCustomSizeOrderTitle($title) {
+    return mb_stripos($title, 'під замов') !== false // catches "під замовлення" even truncated to "під замов" (Horoshop cuts long titles)
+        || mb_stripos($title, 'розмір під замовлення') !== false
+        || mb_stripos($title, 'под заказ') !== false
+        || mb_stripos($title, 'размер под') !== false
+        || mb_stripos($title, 'нестандарт') !== false
+        || mb_stripos($title, 'ціна за м2') !== false
+        || mb_stripos($title, 'цена за м2') !== false;
+}
+
+// ---------------------------------------------------------------
+// Fallback brand detection (2026-10-29): Мономаркет's product-quality
+// report flagged 93 products with a missing "brand" option entirely
+// -- these are offers where Horoshop's own <vendor> tag came through
+// empty, so $brand was being sent to Мономаркет as "". This also
+// silently broke the brand-specific rules above (Billerbeck/
+// Eurosleep/EMM/DORMISAN/hidden-brands) for any of those 93 products
+// that actually belong to one of those brands, since those all key
+// off the same empty vendor field. When <vendor> is empty, fall back
+// to spotting a known brand name inside the title instead of sending
+// a blank brand.
+// ---------------------------------------------------------------
+const KNOWN_BRAND_KEYWORDS = [
+    'billerbeck' => 'Billerbeck',
+    'біллербек' => 'Billerbeck',
+    'биллербек' => 'Billerbeck',
+    'eurosleep' => 'Eurosleep',
+    'euroslip' => 'Eurosleep',
+    'єврослип' => 'Eurosleep',
+    'еврослип' => 'Eurosleep',
+    // 2026-11-13: "Simplex" is an Eurosleep topper model line whose
+    // title apparently doesn't contain the word "Eurosleep"/"Евросліп"
+    // at all, and whose Horoshop <vendor> field is empty -- so it fell
+    // through both the vendor check and the eurosleep keyword check
+    // below, and never got the brand's 10-day dispatch rule (type=prices)
+    // or correct brand (type=catalog). Mapping it straight to Eurosleep here.
+    'simplex' => 'Eurosleep',
+    'сімплекс' => 'Eurosleep',
+    'симплекс' => 'Eurosleep',
+    'dormisan' => 'DORMISAN',
+    'vitalson' => 'VitalSon',
+    'come-for aero' => 'Come-for Aero',
+    'magniflex' => 'Magniflex',
+    'jbm' => 'JBM',
+    'brn' => 'BRN',
+    'emm' => 'EMM',
+    'chef' => 'Chef',
+];
+
+function inferBrandFromTitle($title) {
+    foreach (KNOWN_BRAND_KEYWORDS as $needle => $canonicalBrand) {
+        if (mb_stripos($title, $needle) !== false) return $canonicalBrand;
+    }
+    return '';
 }
 
 ini_set('memory_limit', '512M');
@@ -376,10 +452,26 @@ function cleanDescription($html, $forbiddenKeywords) {
 
 // Extracts "Label: value" spec lines (Тип, Жорсткість, Навантаження,
 // Об'ємна висота, Країна виробник) from raw description text.
+//
+// 2026-10-29: Мономаркет's quality report flagged "Розподіл
+// навантаження" (load_distribution) as the single most commonly
+// missing characteristic (151 of 274 products). The old version of
+// this function collapsed EVERY "...навантаження" label it found
+// into one generic "Максимальне навантаження" bucket, so a
+// "Розподіл навантаження" line in the source description -- if
+// present -- was being renamed and never reached Мономаркет under
+// the name it actually asks for. Now the two are kept distinct: a
+// line literally about "розподіл" keeps that name, everything else
+// navantazhennya-related still falls back to "Максимальне
+// навантаження" as before. This does NOT invent a value Horoshop
+// doesn't provide -- if "Розподіл навантаження" genuinely isn't in
+// the source description for a given product, it will still come
+// out missing, same as before.
 function extractSpecs($html) {
     $specs = [];
     $labels = [
         "Тип", "Жорсткість", "Навантаження",
+        "Розподіл навантаження",
         "Максимальне навантаження на 1 спальне місце",
         "Об'ємна висота", "Об’ємна висота",
         "Країна виробник", "Країна-виробник", "Країна - виробник",
@@ -393,6 +485,7 @@ function extractSpecs($html) {
                 $normLabel = $label;
                 if (mb_strpos($label, 'висота') !== false) $normLabel = "Об'ємна висота";
                 elseif (mb_strpos($label, 'виробник') !== false) $normLabel = "Країна виробник";
+                elseif (mb_stripos($label, 'розподіл') !== false) $normLabel = "Розподіл навантаження";
                 elseif (mb_strpos($label, 'навантаження') !== false) $normLabel = "Максимальне навантаження";
                 if ($value !== '') $specs[$normLabel] = $value;
             }
@@ -594,10 +687,23 @@ if ($type === 'catalog') {
             if (mb_stripos($vendorForExclusionCheck, 'utech') !== false || mb_stripos($vendorForExclusionCheck, 'ютек') !== false) continue; // UTech (наматрацники/подушки) removed from the feed entirely
             if (isBlockedSku($offer) && BLOCKED_SKU_MODE === 'remove') continue; // точкове блокування за артикулом
             $vendorCode = isset($offer->vendorCode) ? (string)$offer->vendorCode : '';
-            $brand = isset($offer->vendor) ? (string)$offer->vendor : '';
+            $vendorRaw = isset($offer->vendor) ? (string)$offer->vendor : '';
             $titleRaw = isset($offer->name) ? (string)$offer->name : '';
             if (isBlockedTitle($titleRaw)) continue; // товар видалено з фіда за назвою моделі
+            // "Розмір під замовлення" / "ціна за м2" товари прибрані з
+            // КАТАЛОГУ повністю (2026-10-29, за звітом Мономаркету про
+            // якість картки) -- у них немає фіксованого розміру/ціни, тож
+            // обов'язкові характеристики розміру (Розмір матрацу, Спальний
+            // розмір, Ширина/Довжина матрацу) для них неможливо заповнити.
+            // У прайс-листі (type=prices) вони лишаються, як і раніше, --
+            // просто недоступними до замовлення.
+            if (isCustomSizeOrderTitle($titleRaw)) continue;
             $title = preg_replace('/\bМатрас\b/u', 'Матрац', $titleRaw);
+            // Якщо Horoshop не вказав бренд (<vendor> порожній) -- 93
+            // товари в звіті Мономаркету про якість мали зовсім відсутнє
+            // поле "бренд" через це -- підставляємо бренд, розпізнаний за
+            // назвою товару, замість порожнього рядка.
+            $brand = $vendorRaw !== '' ? $vendorRaw : inferBrandFromTitle($title);
             $descriptionHtml = isset($offer->description) ? (string)$offer->description : '';
 
             $specs = extractSpecs($descriptionHtml);
@@ -612,6 +718,8 @@ if ($type === 'catalog') {
             $barcode = $sourceBarcode !== '' ? $sourceBarcode : generateBarcode($offerId);
             $dims = estimateDimensions($title);
             $realMattressSize = null; // for the "Розмір" spec (actual WxL, not rolled package)
+            $realWidthCm = null;
+            $realLengthCm = null;
             // Weight/dimensions are only reliable for mattresses (category
             // 1061) -- the rolled-width override and volumetric formula
             // below assume a mattress. Everything else (pillows, blankets,
@@ -620,6 +728,8 @@ if ($type === 'catalog') {
                 $dims = null;
             } elseif ($dims) {
                 $realMattressSize = $dims['width'] . 'x' . $dims['length']; // real size, before override
+                $realWidthCm = $dims['width'];
+                $realLengthCm = $dims['length'];
                 // All mattresses ship rolled/compressed -- the real package
                 // width is a fixed roll diameter, not the flat mattress
                 // width from the title. Length and height stay as estimated.
@@ -629,8 +739,42 @@ if ($type === 'catalog') {
             $availAttr = isset($offer['available']) ? strtolower((string)$offer['available']) : 'false';
             $isAvailable = in_array($availAttr, ['true', '1', 'yes']);
 
+            // 2026-11-07: BRN-enabled-model override, mirrored here from
+            // type=prices. Without this, the CATALOG's own <availability>
+            // tag kept reflecting Horoshop's raw flag (almost always
+            // "false" for BRN, which is the whole reason this brand was
+            // hidden in the first place) even for the 5 models Віталик
+            // explicitly re-enabled -- so type=prices said available=true
+            // while type=catalog still said "Немає в наявності" for the
+            // very same offer. Мономаркет apparently won't show a product
+            // as purchasable when the catalog feed itself marks it
+            // unavailable, no matter what the price feed says, which is
+            // why "Exuberant 160x200" showed up in the catalog (title
+            // matched) but never actually displayed as available. Custom-
+            // size offers can't reach this line at all (skipped earlier),
+            // so this can't accidentally make a "під замовлення" item
+            // show as available.
+            if (isBrnEnabledModelSize($brand, $title)) {
+                $isAvailable = true;
+            }
+
             if ($realMattressSize !== null) {
                 $specs['Розмір'] = $realMattressSize;
+                // 2026-10-29: Мономаркет's quality report asked specifically
+                // for these four named characteristics (its own wording,
+                // taken verbatim from the report) on top of the generic
+                // "Розмір" tag above -- "Розмір" alone wasn't being matched
+                // to any of Мономаркет's required fields, so every
+                // fixed-size mattress was still showing up as missing
+                // mattras_size/sleeping_size/range_mattras_width/
+                // range_mattras_length even though we already know the
+                // size from the title. Custom-size offers never reach this
+                // branch (they're skipped above), so these are only ever
+                // filled with a real, known size -- never guessed.
+                $specs['Розмір матрацу'] = $realMattressSize;
+                $specs['Спальний розмір'] = $realMattressSize;
+                $specs['Ширина матрацу'] = (string)$realWidthCm;
+                $specs['Довжина матрацу'] = (string)$realLengthCm;
             }
 
             $writer->startElement('offer');
@@ -661,15 +805,26 @@ if ($type === 'catalog') {
                 $writer->endElement(); // image_link
             }
 
-            if (!empty($specs)) {
-                $writer->startElement('tags');
-                foreach ($specs as $label => $value) {
-                    $writer->startElement('param');
-                    $writer->writeAttribute('name', $label);
-                    $writer->text($value);
-                    $writer->endElement(); // param
-                }
-                $writer->endElement(); // tags
+            // 2026-10-29: <param> used to be nested inside a <tags>
+            // wrapper here. That's not part of the standard YML format
+            // (the format this whole feed otherwise follows) -- a normal
+            // YML/Prom/Rozetka-style feed writes <param name="...">value
+            // </param> directly under <offer>, with no wrapping element.
+            // Мономаркет's product-quality report showed EVERY tracked
+            // characteristic (load_distribution, mattras_size,
+            // sleeping_size, range_mattras_width, range_mattras_length,
+            // type_stiffness...) as missing on the vast majority of
+            // products, across every brand and category -- not just the
+            // ones with a genuinely missing value in the source data.
+            // That pattern matches "Мономаркет's importer isn't looking
+            // inside <tags> at all" better than "every single description
+            // happens to lack this field," so <param> is now written as a
+            // direct child of <offer>, matching the standard.
+            foreach ($specs as $label => $value) {
+                $writer->startElement('param');
+                $writer->writeAttribute('name', $label);
+                $writer->text($value);
+                $writer->endElement(); // param
             }
 
             $writer->startElement('description');
@@ -722,13 +877,9 @@ if ($type === 'prices') {
             // the source feed (or the supplier stock match below) says.
             $titleForCustomSizeCheck = isset($offer->name) ? (string)$offer->name : '';
             if (isBlockedTitle($titleForCustomSizeCheck)) continue; // товар видалено з фіда за назвою моделі
-            $isCustomSizeOrder = mb_stripos($titleForCustomSizeCheck, 'під замов') !== false // catches "під замовлення" even truncated to "під замов" (Horoshop cuts long titles)
-                || mb_stripos($titleForCustomSizeCheck, 'розмір під замовлення') !== false
-                || mb_stripos($titleForCustomSizeCheck, 'под заказ') !== false
-                || mb_stripos($titleForCustomSizeCheck, 'размер под') !== false
-                || mb_stripos($titleForCustomSizeCheck, 'нестандарт') !== false
-                || mb_stripos($titleForCustomSizeCheck, 'ціна за м2') !== false
-                || mb_stripos($titleForCustomSizeCheck, 'цена за м2') !== false;
+            // (2026-10-29: this check now lives in isCustomSizeOrderTitle(),
+            // shared with type=catalog, instead of being duplicated here.)
+            $isCustomSizeOrder = isCustomSizeOrderTitle($titleForCustomSizeCheck);
             if ($isCustomSizeOrder) {
                 $isAvailable = false;
             }
@@ -746,7 +897,14 @@ if ($type === 'prices') {
                 $isAvailable = true; // always show mattresses as available (except custom-size, handled above); days_to_dispatch below reflects the real supplier signal
             }
 
-            $brandForCheck = isset($offer->vendor) ? (string)$offer->vendor : '';
+            // 2026-10-29: fall back to a title-based brand guess when
+            // Horoshop's <vendor> is empty -- same fix as type=catalog.
+            // Without this, any of these brand-specific rules below
+            // (Billerbeck/Eurosleep/EMM/DORMISAN/hidden-brands) would
+            // silently never match for a product whose vendor field came
+            // through blank, even if it's genuinely one of these brands.
+            $vendorForCheckRaw = isset($offer->vendor) ? (string)$offer->vendor : '';
+            $brandForCheck = $vendorForCheckRaw !== '' ? $vendorForCheckRaw : inferBrandFromTitle($titleForCustomSizeCheck);
 
             // Brand exception: Billerbeck strictly follows Horoshop's own
             // availability flag -- in stock -> available (3 days),
@@ -794,16 +952,27 @@ if ($type === 'prices') {
                 $daysToDispatch = $horoshopAvailable ? 3 : 12;
             }
 
-            // Brand exception: Eurosleep always ships in 5 days, regardless
+            // Brand exception: Eurosleep always ships in 10 days, regardless
             // of stock/availability signals -- yields only to the
-            // custom-size rule above. (Changed from 6 -> 5 on 2026-09-24.)
+            // custom-size rule above (and to the topper exception below,
+            // which still sets toppers of this brand to 15 days).
+            // (Changed from 6 -> 5 on 2026-09-24, then 5 -> 10 on 2026-11-10.)
+            // 2026-11-13: also check the raw title directly (not only
+            // $brandForCheck/vendor) for "simplex"/"сімплекс"/"симплекс" --
+            // this is the Eurosleep topper model line that was slipping
+            // through, in case its Horoshop <vendor> field is non-empty
+            // but doesn't literally say "Eurosleep" (so the vendor-first
+            // fallback chain above never even looks at the keyword list).
             $isEuroslip = mb_stripos($brandForCheck, 'eurosleep') !== false
                 || mb_stripos($brandForCheck, 'euroslip') !== false
                 || mb_stripos($brandForCheck, 'euro slip') !== false
                 || mb_stripos($brandForCheck, 'єврослип') !== false
-                || mb_stripos($brandForCheck, 'еврослип') !== false;
+                || mb_stripos($brandForCheck, 'еврослип') !== false
+                || mb_stripos($titleForCustomSizeCheck, 'simplex') !== false
+                || mb_stripos($titleForCustomSizeCheck, 'сімплекс') !== false
+                || mb_stripos($titleForCustomSizeCheck, 'симплекс') !== false;
             if ($isEuroslip && !$isCustomSizeOrder) {
-                $daysToDispatch = 5;
+                $daysToDispatch = 10;
             }
 
             // Manufacturer exception: EMM (covers all their mattress
@@ -827,14 +996,32 @@ if ($type === 'prices') {
                 $daysToDispatch = 14;
             }
 
+            // Product-type exception (2026-11-01, за проханням Віталика):
+            // ТОПЕРИ (топери/topper) брендів VitalSon і Eurosleep завжди
+            // відправляються за 15 днів -- це про сам тип товару
+            // (топер), а не про бренд цілком, тож матраци цих же брендів
+            // далі йдуть за своїми звичайними правилами (Eurosleep -- 5
+            // днів вище; VitalSon -- без окремого правила, звичайний
+            // прапорець Horoshop). Застосовується лише після перевірки
+            // custom-size -- топер "під замовлення" лишається 30 днів.
+            $isVitalson = mb_stripos($brandForCheck, 'vitalson') !== false
+                || mb_stripos($brandForCheck, 'віталсон') !== false
+                || mb_stripos($brandForCheck, 'виталсон') !== false;
+            $isTopper = preg_match('/топ[ое]р|topper/ui', $titleForCustomSizeCheck) === 1;
+            if (($isVitalson || $isEuroslip) && $isTopper && !$isCustomSizeOrder) {
+                $daysToDispatch = 15;
+            }
+
             // BRN: окремі дозволені модель+розмір (список у
             // $BRN_ENABLED_MODELS вище) показуємо доступними до
-            // замовлення з кількістю "10 шт." Решта BRN лишається
-            // прихованою (isHiddenBrand нижче).
+            // замовлення з кількістю "10 шт." і терміном відправки 4
+            // дні (за проханням Віталика, 2026-11-06). Решта BRN
+            // лишається прихованою (isHiddenBrand нижче).
             $isBrnEnabledException = isBrnEnabledModelSize($brandForCheck, $titleForCustomSizeCheck);
             if ($isBrnEnabledException) {
                 $isAvailable = true;
                 $realStock = 10;
+                $daysToDispatch = 4;
             }
 
             // Hidden brands (BRN, BRN Family, Come-for Aero, Magniflex,
