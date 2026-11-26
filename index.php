@@ -65,9 +65,10 @@ function isHiddenBrand($brand) {
 //     де застосовується $isBrnEnabledException -- там тепер явно
 //     ставиться daysToDispatch = 3, а не звичайне правило за
 //     прапорцем Horoshop).
+//   - 2026-11-26: Exuberant (160x200, 180x200, 200x200) прибрано за
+//     проханням Віталика -- знову "Немає в наявності", як решта BRN.
 // ---------------------------------------------------------------
 $BRN_ENABLED_MODELS = [
-    'Exuberant' => ['160x200', '180x200', '200x200'],
     'Elegant'   => ['160x200', '180x200'],
     'Eclipse'   => ['160x200', '180x200'],
     'Majestic'  => ['160x200', '180x200'],
@@ -90,6 +91,39 @@ function isBrnEnabledModelSize($brand, $title) {
             if (preg_match('/' . brnSizeToPattern($size) . '/ui', $title)) return true;
         }
         return false; // модель знайдена, але розмір не з дозволеного списку
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------
+// Виняток для бренду Come-for Aero (прихований через $HIDDEN_BRANDS
+// вище) -- за проханням Віталика, 2026-11-23: ці конкретні 15
+// модельних ліній показуємо доступними до замовлення, кількість
+// "10 шт.", термін відправки 14 днів (див. нижче в type=prices),
+// УСІ розміри кожної моделі (на відміну від BRN-винятку, тут немає
+// обмеження за розміром). Решта Come-for Aero лишається прихованою.
+// ---------------------------------------------------------------
+$COME_FOR_ENABLED_MODELS = [
+    'Іридіум', 'Иридиум',
+    'Аргон',
+    'Хром',
+    'R-2', 'R-3', 'R-6',
+    'Верда',
+    'Гевея',
+    'Планто',
+    'Фора',
+    'Massage',
+    'Serenity',
+    'Vega',
+    'Pulsar',
+    'Infinity Orion',
+];
+
+function isComeForEnabledModel($brand, $title) {
+    global $COME_FOR_ENABLED_MODELS;
+    if (mb_stripos($brand, 'come-for') === false) return false;
+    foreach ($COME_FOR_ENABLED_MODELS as $model) {
+        if (mb_stripos($title, $model) !== false) return true;
     }
     return false;
 }
@@ -758,6 +792,15 @@ if ($type === 'catalog') {
                 $isAvailable = true;
             }
 
+            // 2026-11-23: той самий виняток, що й для BRN вище, тільки
+            // для 15 дозволених модельних ліній Come-for Aero (див.
+            // $COME_FOR_ENABLED_MODELS) -- без нього каталог і далі
+            // показував би "Немає в наявності" для цих моделей, навіть
+            // якщо type=prices каже, що вони доступні.
+            if (isComeForEnabledModel($brand, $title)) {
+                $isAvailable = true;
+            }
+
             if ($realMattressSize !== null) {
                 $specs['Розмір'] = $realMattressSize;
                 // 2026-10-29: Мономаркет's quality report asked specifically
@@ -1024,14 +1067,27 @@ if ($type === 'prices') {
                 $daysToDispatch = 4;
             }
 
+            // Come-for Aero: 15 дозволених модельних ліній (список у
+            // $COME_FOR_ENABLED_MODELS вище) показуємо доступними до
+            // замовлення з кількістю "10 шт." і терміном відправки 14
+            // днів, УСІ розміри (за проханням Віталика, 2026-11-23).
+            // Решта Come-for Aero лишається прихованою (isHiddenBrand
+            // нижче).
+            $isComeForEnabledException = isComeForEnabledModel($brandForCheck, $titleForCustomSizeCheck);
+            if ($isComeForEnabledException) {
+                $isAvailable = true;
+                $realStock = 10;
+                $daysToDispatch = 14;
+            }
+
             // Hidden brands (BRN, BRN Family, Come-for Aero, Magniflex,
             // JBM): stay in the feed, but never orderable. This overrides
             // the "mattresses always available" rule above, and yields
             // only to nothing -- it's the final word on availability for
             // these brands, applied even for a matched/custom-size row.
-            // (Except the BRN enabled-model exception above, which is
-            // meant to win over this.)
-            if (isHiddenBrand($brandForCheck) && !$isBrnEnabledException) {
+            // (Except the BRN and Come-for enabled-model exceptions
+            // above, which are meant to win over this.)
+            if (isHiddenBrand($brandForCheck) && !$isBrnEnabledException && !$isComeForEnabledException) {
                 $isAvailable = false;
             }
 
@@ -1043,9 +1099,16 @@ if ($type === 'prices') {
             // доступний до купівлі. Один товар з price=0 та availability=true
             // може бути причиною того, що Мономаркет відхиляє ВЕСЬ
             // прайс-лист цілком ("Помилка при парсингу прайс-листа").
+            //
+            // 2026-11-15: виявилось, що просто ставити availability=false
+            // БУЛО НЕДОСТАТНЬО -- поле "price" у виводі лишалося рівним 0,
+            // і це само по собі знову ламало парсинг всього прайс-листа
+            // на боці Мономаркету (знайдено 7 товарів з price=0 у фіді:
+            // 16342, 16343, 28377, 39366, 39367, 39368, 39369). Тож тепер
+            // такі товари повністю пропускаємо з фіду type=prices --
+            // валідної ціни немає, тож коректного рядка для них немає.
             if ($price === null || $price <= 0) {
-                $isAvailable = false;
-                $realStock = 0;
+                continue;
             }
 
             $data[] = [
