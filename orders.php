@@ -80,9 +80,37 @@ if ($expectedSecret) {
 }
 
 // ---------------- KeyCRM API helper ----------------
-function keycrmRequest($method, $path, $body = null) {
-    $apiKey = getenv('KEYCRM_API_KEY');
-    if (!$apiKey) {
+// 2026-11-30: Vitalik reported intermittent "Unauthenticated" errors from
+// KeyCRM on order creation -- "sometimes works, sometimes doesn't" with
+// no code change in between. That pattern (not a hard, permanent failure)
+// points at something transient on the way to/from KeyCRM rather than a
+// wrong/missing key outright (a wrong key would fail every single time).
+// Two changes to make this survivable and, if it recurs, diagnosable:
+//   1. One automatic retry specifically on a 401/"Unauthenticated"
+//      response, after a short pause -- cheap insurance against a brief
+//      blip (KeyCRM-side hiccup, a slow key-propagation window after the
+//      key was last changed, etc.) instead of failing the whole order on
+//      the first stumble.
+//   2. Log (to Render's own logs, via error_log -- never to the
+//      Мономаркет-facing response) which KEYCRM_API_KEY was actually used
+//      -- not the key itself, just its length and first/last 4 characters
+//      -- plus the raw curl transport error if there was one. If this
+//      keeps happening, Render's logs will show whether it's really the
+//      same key every time (pointing at KeyCRM itself / a key problem)
+//      or a different key length sometimes (pointing at a Render
+//      config/env-var problem, e.g. two different deployments or a env
+//      var that silently didn't save).
+function keycrmRequest($method, $path, $body = null, $isRetry = false) {
+    // 2026-12-06: trim() defensively -- a stray leading/trailing space or
+    // newline (easy to introduce when pasting into Render's Environment
+    // field, or if copied with extra whitespace from KeyCRM's own UI)
+    // would silently turn a correct key into one KeyCRM rejects outright
+    // with "Unauthenticated.", which looks identical from our side to a
+    // genuinely wrong key. This costs nothing even if that's not the
+    // actual cause.
+    $apiKey = trim((string) getenv('KEYCRM_API_KEY'));
+    if ($apiKey === '') {
+        error_log('[keycrm] KEYCRM_API_KEY is not set at all for this request');
         return [0, ['message' => 'KEYCRM_API_KEY is not configured on the server', 'code' => 'SERVER_ERROR']];
     }
     $ch = curl_init('https://openapi.keycrm.app/v1' . $path);
@@ -100,8 +128,36 @@ function keycrmRequest($method, $path, $body = null) {
     }
     $raw = curl_exec($ch);
     $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $curlErr = curl_error($ch);
     curl_close($ch);
     $decoded = json_decode($raw, true);
+
+    $looksUnauthenticated = $httpCode === 401
+        || (is_array($decoded) && isset($decoded['message']) && stripos((string)$decoded['message'], 'unauthenticat') !== false);
+
+    if ($looksUnauthenticated) {
+        error_log(sprintf(
+            '[keycrm] Unauthenticated on %s %s (retry=%s). key_len=%d key_preview=%s...%s curl_err=%s http_code=%d raw=%s',
+            $method,
+            $path,
+            $isRetry ? 'yes' : 'no',
+            strlen($apiKey),
+            substr($apiKey, 0, 4),
+            substr($apiKey, -4),
+            $curlErr ?: '-',
+            $httpCode,
+            substr((string)$raw, 0, 300)
+        ));
+
+        // One retry after a short pause -- only once, to avoid doubling
+        // every genuinely-broken-key failure into two log lines / two
+        // KeyCRM hits for nothing.
+        if (!$isRetry) {
+            usleep(400000); // 0.4s
+            return keycrmRequest($method, $path, $body, true);
+        }
+    }
+
     return [$httpCode, $decoded];
 }
 
