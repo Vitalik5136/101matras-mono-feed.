@@ -41,11 +41,63 @@ define('BLOCKED_SKU_MODE', 'remove'); // 'remove' | 'unavailable'
 // DORMISAN прибрано звідси 2026-09-24 -- тепер доступний до
 // замовлення, термін відправки 14 днів (див. нижче в type=prices).
 // ---------------------------------------------------------------
-$HIDDEN_BRANDS = ['brn', 'come-for aero', 'magniflex', 'jbm'];
+// 2026-12-01: Billerbeck додано сюди за проханням Віталика -- раніше
+// бренд слідував за реальним прапорцем Horoshop (був замовлений
+// одеяло Billerbeck, яке Horoshop помилково/на той момент позначив як
+// "в наявності"). Тепер Billerbeck завжди "Немає в наявності", як і
+// решта брендів у цьому списку, незалежно від прапорця Horoshop.
+// 2026-12-18: Materasso (матраси) додано сюди за проханням Віталика --
+// завжди "Немає в наявності", незалежно від прапорця Horoshop.
+// 2026-12-18: Come-for Aero прибрано звідси за проханням Віталика --
+// раніше бренд був прихований із 15 окремими дозволеними моделями
+// (див. $COME_FOR_ENABLED_MODELS нижче, тепер порожній), тепер весь
+// бренд виходить із прихованих і живе за звичайними правилами, як і
+// решта "неприхованих" брендів матраців (уся розмірна сітка -- "в
+// наявності" в каталозі, окрім "турецьких" брендів, див. вище).
+$HIDDEN_BRANDS = ['brn', 'magniflex', 'jbm', 'billerbeck', 'біллербек', 'биллербек', 'materasso', 'матерасо', 'матерассо'];
 
 function isHiddenBrand($brand) {
     global $HIDDEN_BRANDS;
     foreach ($HIDDEN_BRANDS as $b) {
+        if (mb_stripos($brand, $b) !== false) return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------
+// 2026-12-18, за проханням Віталика: у каталозі (type=catalog) для
+// звичайних брендів матраців <availability> досі просто дзеркалило
+// сирий прапорець Horoshop по кожному розміру окремо -- тобто якщо
+// Horoshop зараз позначив конкретний розмір як "немає в наявності",
+// то й у каталозі він лишався недоступним, НАВІТЬ ХОЧА у прайс-листі
+// (type=prices) цей самий матрац вже давно завжди показується
+// доступним (з довшим терміном відправки, якщо реально немає в
+// наявності) -- це й спричиняло розбіжність: Мономаркет орієнтується
+// саме на каталог, тож реально показував покупцям лише ту частину
+// розмірної сітки, яку Horoshop зараз тримає "в наявності" (приклад:
+// EMM Take&Go Slim Roll -- з 13 розмірів доступними лишались лише 4).
+//
+// Тепер: уся розмірна сітка матраців показується в каталозі як "в
+// наявності" (так само, як вже робилось у прайс-листі) -- термін
+// відправки (days_to_dispatch, у type=prices) і далі залежить від
+// реального залишку/прапорця Horoshop за звичайними правилами бренду,
+// це правило міняє лише видимість (availability) у каталозі.
+//
+// ВИНЯТОК -- "турецькі" бренди матраців (перелік від Віталика):
+// для них наявність і далі має відображати РЕАЛЬНИЙ стан (прапорець
+// Horoshop по конкретному розміру), тобто показувати тільки ті
+// розміри, які справді є в наявності зараз -- так само, як це вже й
+// було до цієї правки.
+// 2026-12-18: BRN прибрано з цього списку -- BRN/BRN Family тепер
+// ПОВНІСТЮ прихований бренд (через $HIDDEN_BRANDS, без жодних
+// винятків, див. $BRN_ENABLED_MODELS вище), а не "показувати лише
+// реальний залишок". "Турецькими" з реальним залишком лишаються
+// тільки Artisan, SILENCE, FDM.
+$TURKISH_REAL_STOCK_BRANDS = ['silence', 'fdm', 'artisan'];
+
+function isTurkishRealStockBrand($brand) {
+    global $TURKISH_REAL_STOCK_BRANDS;
+    foreach ($TURKISH_REAL_STOCK_BRANDS as $b) {
         if (mb_stripos($brand, $b) !== false) return true;
     }
     return false;
@@ -67,13 +119,14 @@ function isHiddenBrand($brand) {
 //     прапорцем Horoshop).
 //   - 2026-11-26: Exuberant (160x200, 180x200, 200x200) прибрано за
 //     проханням Віталика -- знову "Немає в наявності", як решта BRN.
+//   - 2026-12-18: усі залишені винятки (Elegant, Eclipse, Majestic,
+//     King Firm) прибрано за проханням Віталика -- BRN і BRN Family
+//     тепер ПОВНІСТЮ приховані, без жодних винятків (BRN більше НЕ
+//     входить до "турецьких" брендів із реальним залишком нижче --
+//     решта "турецьких" брендів (Artisan, SILENCE, FDM) і далі
+//     показують реальний стан, а BRN завжди "Немає в наявності").
 // ---------------------------------------------------------------
-$BRN_ENABLED_MODELS = [
-    'Elegant'   => ['160x200', '180x200'],
-    'Eclipse'   => ['160x200', '180x200'],
-    'Majestic'  => ['160x200', '180x200'],
-    'King Firm' => ['160x200', '180x200', '200x200'],
-];
+$BRN_ENABLED_MODELS = [];
 
 function brnSizeToPattern($size) {
     $parts = preg_split('/x/i', $size);
@@ -96,28 +149,15 @@ function isBrnEnabledModelSize($brand, $title) {
 }
 
 // ---------------------------------------------------------------
-// Виняток для бренду Come-for Aero (прихований через $HIDDEN_BRANDS
-// вище) -- за проханням Віталика, 2026-11-23: ці конкретні 15
-// модельних ліній показуємо доступними до замовлення, кількість
-// "10 шт.", термін відправки 14 днів (див. нижче в type=prices),
-// УСІ розміри кожної моделі (на відміну від BRN-винятку, тут немає
-// обмеження за розміром). Решта Come-for Aero лишається прихованою.
+// Виняток для бренду Come-for Aero -- БУВ за проханням Віталика,
+// 2026-11-23: 15 конкретних модельних ліній показувались доступними,
+// решта бренду лишалась прихованою (через $HIDDEN_BRANDS).
+//   - 2026-12-18: за проханням Віталика Come-for Aero повністю
+//     прибрано з $HIDDEN_BRANDS (див. вище) -- тепер УВЕСЬ бренд живе
+//     за звичайними правилами, однаково для будь-якої моделі, тож цей
+//     окремий список винятків більше не потрібен і лишений порожнім.
 // ---------------------------------------------------------------
-$COME_FOR_ENABLED_MODELS = [
-    'Іридіум', 'Иридиум',
-    'Аргон',
-    'Хром',
-    'R-2', 'R-3', 'R-6',
-    'Верда',
-    'Гевея',
-    'Планто',
-    'Фора',
-    'Massage',
-    'Serenity',
-    'Vega',
-    'Pulsar',
-    'Infinity Orion',
-];
+$COME_FOR_ENABLED_MODELS = [];
 
 function isComeForEnabledModel($brand, $title) {
     global $COME_FOR_ENABLED_MODELS;
@@ -773,6 +813,15 @@ if ($type === 'catalog') {
             $availAttr = isset($offer['available']) ? strtolower((string)$offer['available']) : 'false';
             $isAvailable = in_array($availAttr, ['true', '1', 'yes']);
 
+            // 2026-12-18: матраци показуємо в каталозі доступними по всій
+            // розмірній сітці (як і в type=prices), окрім "турецьких"
+            // брендів -- для них лишаємо сирий прапорець Horoshop вище
+            // як є. Застосовується лише до категорії "матраци" -- інші
+            // категорії (подушки/ковдри/топери тощо) це не чіпає.
+            if ($categoryIdSrc === '1061' && !isTurkishRealStockBrand($brand)) {
+                $isAvailable = true;
+            }
+
             // 2026-11-07: BRN-enabled-model override, mirrored here from
             // type=prices. Without this, the CATALOG's own <availability>
             // tag kept reflecting Horoshop's raw flag (almost always
@@ -799,6 +848,18 @@ if ($type === 'catalog') {
             // якщо type=prices каже, що вони доступні.
             if (isComeForEnabledModel($brand, $title)) {
                 $isAvailable = true;
+            }
+
+            // 2026-12-01: Billerbeck is now a fully hidden brand (see
+            // $HIDDEN_BRANDS / isHiddenBrand) -- mirror that into the
+            // catalog's own <availability> tag too, the same way BRN and
+            // Come-for's enabled-model exceptions are mirrored above,
+            // otherwise the catalog would keep showing Horoshop's raw
+            // flag while type=prices says unavailable. Guarded so this
+            // doesn't undo the BRN/Come-for enabled-model overrides just
+            // above, which must win over the general hidden-brand rule.
+            if (isHiddenBrand($brand) && !isBrnEnabledModelSize($brand, $title) && !isComeForEnabledModel($brand, $title)) {
+                $isAvailable = false;
             }
 
             if ($realMattressSize !== null) {
@@ -949,16 +1010,28 @@ if ($type === 'prices') {
             $vendorForCheckRaw = isset($offer->vendor) ? (string)$offer->vendor : '';
             $brandForCheck = $vendorForCheckRaw !== '' ? $vendorForCheckRaw : inferBrandFromTitle($titleForCustomSizeCheck);
 
-            // Brand exception: Billerbeck strictly follows Horoshop's own
-            // availability flag -- in stock -> available (3 days),
-            // out of stock -> fully unavailable (not shown as available
-            // at all). This still yields to the custom-size rule above.
-            $isBillerbeck = mb_stripos($brandForCheck, 'billerbeck') !== false
-                || mb_stripos($brandForCheck, 'біллербек') !== false
-                || mb_stripos($brandForCheck, 'биллербек') !== false;
-            if ($isBillerbeck && !$isCustomSizeOrder) {
-                $isAvailable = $horoshopAvailable;
+            // 2026-12-18: "турецькі" бренди матраців (Artisan, BRN, SILENCE,
+            // FDM -- перелік від Віталика) -- на відміну від решти
+            // матраців (які вище завжди показуються available=true),
+            // для цих брендів наявність має відображати РЕАЛЬНИЙ стан:
+            // підтверджений залишок постачальника, якщо модель знайдена
+            // в таблиці постачальника, інакше сирий прапорець Horoshop.
+            // Це узгоджує type=prices із type=catalog (де те саме
+            // правило застосовується через isTurkishRealStockBrand()) --
+            // без цього прайс-лист і далі "брехав" би, що такі товари
+            // доступні, навіть коли каталог вже каже протилежне.
+            if ($categoryIdSrc === '1061' && !$isCustomSizeOrder && isTurkishRealStockBrand($brandForCheck)) {
+                $isAvailable = $mattressMatched ? ($realStock > 0) : $horoshopAvailable;
             }
+
+            // 2026-12-01: Billerbeck used to strictly follow Horoshop's own
+            // availability flag here (in stock -> available, out of stock
+            // -> unavailable). Changed at Vitalik's request after an order
+            // came through for a Billerbeck blanket -- Billerbeck is now
+            // added to $HIDDEN_BRANDS above instead, so it's always
+            // "Немає в наявності" regardless of Horoshop's flag (handled
+            // by the isHiddenBrand() check further down). No per-brand
+            // override needed here anymore.
 
             $price = isset($offer->price) ? (int)$offer->price : null;
             $oldPrice = isset($offer->oldprice) ? (int)$offer->oldprice : null;
